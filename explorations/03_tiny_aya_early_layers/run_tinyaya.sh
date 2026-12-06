@@ -18,6 +18,8 @@ CLAS_DIR="$SCRIPT_DIR/../../CLaS-Bench"
 export VLLM_USE_V1=0
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+# k=35 draws an exact 50% stratified sample (5 per each of the 7 Vicuna domains, seed=42); set CLAS_BENCH_K=70 for full run
+export CLAS_BENCH_K="${CLAS_BENCH_K:-35}"
 
 # Target model: Cohere2ForCausalLM (3.35B, 36 layers, hidden_size=2048, vocab=262k)
 # Uses its own data_tinyaya/ directory because aya-expanse's data_aya/ ([32, 4096]) is incompatible
@@ -27,11 +29,11 @@ MODEL_TAG="tinyaya"
 SAVE_DIR="data_${MODEL_TAG}"
 OUT_ROOT="generation/diffmean_${MODEL_TAG}"
 
-# Balanced 14-language subset (7 High + 7 Low across diverse scripts & families)
-# High (7): en, de, es, ar, zh, ja, hi
-# Low  (7): cs, uk, el, fa, vi, sw, mt
-LANGUAGES=(en de es ar zh ja hi cs uk el fa vi sw mt)
-# Full 20-language set (uncomment to run all 10 High + 10 Low):
+# Controlled 2x2 Analytical Design: 8 languages (Resource Tier x Script, all 4 Non-Latin scripts distinct)
+# High (4): en, es (Latin) | zh (Han), ru (Cyrillic)
+# Low  (4): mt, sw (Latin) | th (Thai), el (Greek)
+LANGUAGES=(en es zh ru mt sw th el)
+# Full 20-language SemEval T1+T2 set for final stage (uncomment when scaling up):
 # LANGUAGES=(ar de en es fr ja zh ru hi ko cs el fa vi uk mt no sw th tr)
 
 # Focus on early layers (Exploration 02 & paper Fig. 15 show Aya steering peaks early)
@@ -53,11 +55,11 @@ run_identify() {
     done
 }
 
-# Step 2: Mirrors CLaS-Bench/2-diffmean-3.sh (uses defaults: bf16, k=70, max_tokens=1024, max_model_len=4096)
+# Step 2: Mirrors CLaS-Bench/2-diffmean-3.sh (uses defaults: bf16, max_tokens=1024, max_model_len=4096; k=$CLAS_BENCH_K)
 run_generate() {
     cd "$CLAS_DIR"
     for L in "${LAYERS[@]}"; do
-        echo "=== [Step 2] Generating Layer $L (alpha=$ALPHA, bf16) ==="
+        echo "=== [Step 2] Generating Layer $L (alpha=$ALPHA, bf16, k=$CLAS_BENCH_K) ==="
         python 2-diffmean_generate.py --batch_mode \
             --output "${OUT_ROOT}/layers/${MODEL_NAME}_layer_${L}_strength_${ALPHA}" \
             --steering_dir "identification/${SAVE_DIR}" \
