@@ -1,61 +1,53 @@
 #!/bin/bash
 set -euo pipefail
 
-# Single clean runner for CohereLabs/tiny-aya-global (full bfloat16, early layers 2..12)
-# Calls ONLY the original CLaS-Bench Python scripts — zero duplicated Python code.
+# Exploration 03: Baseline DiffMean + Centroids + Full Evaluation & Plots on CohereLabs/tiny-aya-global
+# Calls ONLY the original CLaS-Bench Python scripts.
 #
 # Usage:
-#   bash run_tinyaya.sh              # Run full pipeline (identify -> generate -> eval)
-#   bash run_tinyaya.sh identify     # Only Step 1: tokenize CulturaX & compute DiffMean centroids
-#   bash run_tinyaya.sh generate     # Only Step 2: DiffMean generation across layers 2,4,6,8,10,12
-#   bash run_tinyaya.sh eval         # Only Step 3: FastText forcing + Qwen3-8B judge + plots
+#   bash run_tinyaya.sh              # Full pipeline (identify -> generate -> eval -> package)
+#   bash run_tinyaya.sh identify     # Step 1: tokenize CulturaX (8 langs) & compute DiffMean centroids
+#   bash run_tinyaya.sh generate     # Step 2: DiffMean baseline across early layers 2,4,6,8,10,12
+#   bash run_tinyaya.sh eval         # Step 3: FastText forcing + Qwen3-8B judge + ACL plots
+#   bash run_tinyaya.sh package      # Step 4: Pack centroids + all eval JSONs + plots into tinyaya_exp03_bundle.tar.gz
 
 STAGE="${1:-all}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAS_DIR="$SCRIPT_DIR/../../CLaS-Bench"
 
-# vLLM V0 engine is required so forward hooks can attach to model.layers in-process
 export VLLM_USE_V1=0
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
-# k=35 draws an exact 50% stratified sample (5 per each of the 7 Vicuna domains, seed=42); set CLAS_BENCH_K=70 for full run
 export CLAS_BENCH_K="${CLAS_BENCH_K:-35}"
 
-# Target model: Cohere2ForCausalLM (3.35B, 36 layers, hidden_size=2048, vocab=262k)
-# Uses its own data_tinyaya/ directory because aya-expanse's data_aya/ ([32, 4096]) is incompatible
 MODEL="CohereLabs/tiny-aya-global"
 MODEL_NAME="${MODEL#*/}"
 MODEL_TAG="tinyaya"
 SAVE_DIR="data_${MODEL_TAG}"
 OUT_ROOT="generation/diffmean_${MODEL_TAG}"
 
-# Controlled 2x2 Analytical Design: 8 languages (Resource Tier x Script, all 4 Non-Latin scripts distinct)
-# High (4): en, es (Latin) | zh (Han), ru (Cyrillic)
-# Low  (4): mt, sw (Latin) | th (Thai), el (Greek)
+# 8-language 2x2 design: 4 High (en, es, zh, ru) + 4 Low (mt, sw, th, el)
 LANGUAGES=(en es zh ru mt sw th el)
-# Full 20-language SemEval T1+T2 set for final stage (uncomment when scaling up):
-# LANGUAGES=(ar de en es fr ja zh ru hi ko cs el fa vi uk mt no sw th tr)
+export CLAS_BENCH_LANGUAGES="${CLAS_BENCH_LANGUAGES:-${LANGUAGES[*]}}"
 
-# Focus on early layers (Exploration 02 & paper Fig. 15 show Aya steering peaks early)
 LAYERS=(2 4 6 8 10 12)
 ALPHA="10.0"
 SS=$(echo "$ALPHA" | tr '.' '_')
 
-# Step 1: Mirrors CLaS-Bench/identification/0-load-data.sh and 2-diffmean.sh
-# Re-tokenizes CulturaX with tiny-aya's tokenizer and averages residual activations per layer
+# Step 1: Tokenize CulturaX (8 langs) & compute DiffMean centroids (mirrors 0-load-data.sh & 2-diffmean.sh)
 run_identify() {
     cd "$CLAS_DIR/identification"
-    echo "=== [Step 1a] Tokenizing CulturaX with $MODEL tokenizer ==="
+    echo "=== [Step 1a] Tokenizing CulturaX for: $CLAS_BENCH_LANGUAGES ==="
     python 0-load_data.py --model_name "$MODEL" --save_dir "$SAVE_DIR"
 
-    echo "=== [Step 1b] Computing DiffMean centroids for ${#LANGUAGES[@]} languages ==="
+    echo "=== [Step 1b] Computing DiffMean centroids ==="
     for lang in "${LANGUAGES[@]}"; do
         [ -f "${SAVE_DIR}/vector.${lang}.${MODEL_TAG}" ] && echo "✓ Skipping $lang (exists)" && continue
         python diffmean.py -m "$MODEL" -l "$lang" -s "${MODEL_TAG} ${MODEL_TAG}"
     done
 }
 
-# Step 2: Mirrors CLaS-Bench/2-diffmean-3.sh (uses defaults: bf16, max_tokens=1024, max_model_len=4096; k=$CLAS_BENCH_K)
+# Step 2: Run baseline DiffMean across early layers 2..12 (mirrors 2-diffmean-3.sh)
 run_generate() {
     cd "$CLAS_DIR"
     for L in "${LAYERS[@]}"; do
@@ -72,35 +64,53 @@ run_generate() {
     done
 }
 
-# Step 3: Mirrors X-evaluate-language-forcing-diffmean.sh, Y-evaluate-judge-diffmean-0.sh, and B-vis-ablate-diffmean.sh
-# Judge scores (semantic relevance) are required alongside FastText forcing to compute the Steering Score
+# Step 3: Full Evaluation — FastText Forcing + Qwen3-8B Relevance Judge + ACL Ablation Plots
 run_eval() {
     cd "$CLAS_DIR"
     for L in "${LAYERS[@]}"; do
         DIR="${OUT_ROOT}/layers/${MODEL_NAME}_layer_${L}_strength_${ALPHA}/strength_${SS}"
         [ -d "$DIR" ] || continue
-        echo "=== [Step 3a] FastText forcing: Layer $L ==="
+        echo "=== [Step 3a] FastText forcing evaluation: Layer $L ==="
         python evaluate_forcing_success.py --input_dir "$DIR" --output_dir "$DIR"
-        if [ "${RUN_JUDGE:-1}" = "1" ]; then
-            echo "=== [Step 3b] Qwen3-8B relevance judge: Layer $L ==="
-            python judge_llm.py --input_dir "$DIR" --output_dir "$DIR"
-        fi
+
+        echo "=== [Step 3b] Qwen3-8B relevance judge: Layer $L ==="
+        python judge_llm.py --input_dir "$DIR" --output_dir "$DIR" \
+            --max_model_len 4096 --gpu_memory_utilization 0.85
     done
 
-    if [ "${RUN_JUDGE:-1}" = "1" ]; then
-        echo "=== [Step 3c] Plotting combined layer ablation ==="
-        python vis_ablate_vector.py \
-            --input_dirs ${OUT_ROOT}/layers/*/strength_* \
-            --output_dir "$OUT_ROOT"
-    fi
+    echo "=== [Step 3c] Generating combined Forcing / Relevance / Steering Score plots ==="
+    python vis_ablate_vector.py \
+        --input_dirs ${OUT_ROOT}/layers/*/strength_* \
+        --output_dir "$OUT_ROOT"
+}
+
+# Step 4: Pack centroids + forcing/judge/aggregated JSONs + all PNG/PDF graphics (~3 MB archive)
+run_package() {
+    cd "$CLAS_DIR"
+    BUNDLE="$SCRIPT_DIR/tinyaya_exp03_bundle.tar.gz"
+    FILES=()
+    for f in identification/${SAVE_DIR}/vector.* \
+             ${OUT_ROOT}/aggregated_results.json \
+             ${OUT_ROOT}/*.png \
+             ${OUT_ROOT}/*.pdf \
+             ${OUT_ROOT}/layers/*/strength_*/analysis_results.json \
+             ${OUT_ROOT}/layers/*/strength_*/judge_analysis.json \
+             ${OUT_ROOT}/layers/*/strength_*/*.png \
+             ${OUT_ROOT}/layers/*/strength_*/*.pdf; do
+        [ -e "$f" ] && FILES+=("$f")
+    done
+    [ "${#FILES[@]}" -eq 0 ] && echo "Nothing to package yet." && return 0
+    tar -czf "$BUNDLE" "${FILES[@]}"
+    ls -lh "$BUNDLE"
 }
 
 case "$STAGE" in
     identify) run_identify ;;
     generate) run_generate ;;
     eval)     run_eval ;;
-    all)      run_identify && run_generate && run_eval ;;
-    *)        echo "Usage: bash run_tinyaya.sh [all|identify|generate|eval]"; exit 1 ;;
+    package)  run_package ;;
+    all)      run_identify && run_generate && run_eval && run_package ;;
+    *)        echo "Usage: bash run_tinyaya.sh [all|identify|generate|eval|package]"; exit 1 ;;
 esac
 
 echo "✓ Done ($STAGE)!"

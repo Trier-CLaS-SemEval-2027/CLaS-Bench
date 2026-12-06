@@ -106,13 +106,15 @@ def flores_to_glotcc(flores_code):
     """Convert FLORES code (xxx_Yyyy) to GlotCC format (xxx-Yyyy)."""
     return flores_code.replace('_', '-')
 
-# Get unique FLORES codes
+# Get unique FLORES codes (can be filtered via CLAS_BENCH_LANGUAGES="en es ...")
 languages = [
     "bo", "mt", "it", "es", "de", "ja", "ar", "zh", "af", "nl",
     "fr", "pt", "ru", "ko", "hi", "tr", "pl", "sv", "da", "no",
     "en", "sk", "ur", "el", "kk", "sw", "ka", "uk", "fa", "th",
     "id", "vi", "bn", "cs", "ro", "tl"
 ]
+if os.environ.get("CLAS_BENCH_LANGUAGES"):
+    languages = os.environ["CLAS_BENCH_LANGUAGES"].split()
 
 print(f"Number of languages: {len(languages)}")
 print(f"CulturaX languages: {len(languages)}")
