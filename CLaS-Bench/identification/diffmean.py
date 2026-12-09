@@ -104,8 +104,8 @@ print(f"Processing {input_ids.size(0)} sequences of length {max_length}...")
 sampling_params = SamplingParams(max_tokens=1, temperature=0)
 
 # Generate with prompt_token_ids (matching second script)
-output = model.generate(prompt_token_ids=input_ids.tolist(), sampling_params=sampling_params)
-
+prompts = [{"prompt_token_ids": seq} for seq in input_ids.tolist()]
+output = model.generate(prompts=prompts, sampling_params=sampling_params)
 print("Computing steering vectors...")
 
 # Compute average steering vector for each layer
