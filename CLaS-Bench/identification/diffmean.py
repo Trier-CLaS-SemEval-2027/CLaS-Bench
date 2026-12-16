@@ -10,11 +10,23 @@ parser = argparse.ArgumentParser()
 parser.add_argument("-m", "--model", type=str, default="meta-llama/Llama-3.1-8B-Instruct")
 parser.add_argument("-l", "--lang", type=str, default="en")
 parser.add_argument("-s", "--save", type=str, default="llama_3-1")
+parser.add_argument("--max_model_len", type=int, default=4096,
+                    help="set explicitly: the model default can be 128k+, which sets the chunk length and the KV cache size")
+parser.add_argument("--max_tokens_data", type=int, default=10_000_000,
+                    help="tokens of CulturaX to average over (lower it for a quick test)")
+parser.add_argument("--data_dir", type=str, default=None, help="default: data_<save[0]>")
+parser.add_argument("--out_dir", type=str, default=None, help="default: data_<save[0]>")
+parser.add_argument("--gpu_memory_utilization", type=float, default=0.90)
+parser.add_argument("--dtype", type=str, default="auto_gpu", help="bfloat16 / float16 / auto_gpu (bf16 on Ampere+, fp16 otherwise)")
 args = parser.parse_args()
+if args.dtype == "auto_gpu":
+    args.dtype = "bfloat16" if torch.cuda.get_device_capability(0)[0] >= 8 else "float16"
 
 save = args.save.split(" ")
 
-model = LLM(model=args.model, tensor_parallel_size=torch.cuda.device_count(), enforce_eager=True)
+model = LLM(model=args.model, tensor_parallel_size=torch.cuda.device_count(), enforce_eager=True,
+            max_model_len=args.max_model_len, dtype=args.dtype,
+            gpu_memory_utilization=args.gpu_memory_utilization, enable_prefix_caching=False)
 tokenizer = AutoTokenizer.from_pretrained(args.model, use_fast=True)
 
 num_layers = model.llm_engine.model_config.hf_config.num_hidden_layers
@@ -89,9 +101,9 @@ for i in range(num_layers):
     layer.forward = MethodType(factory(i), layer)
 
 # Load and prepare data using raw token IDs
-target_tokens = 10_000_000 # Why: Just averaging activations is robust. Even with limited data, the mean is stable
+target_tokens = args.max_tokens_data # Why: Just averaging activations is robust. Even with limited data, the mean is stable
 token_ids, actual_tokens = load_tokenized_data(
-    f"data_{save[0]}/culturax_{args.lang}.pt",
+    f"{args.data_dir or 'data_' + save[0]}/culturax_{args.lang}.pt",
     target_tokens=target_tokens
 )
 
@@ -117,8 +129,9 @@ output = dict(
     num_tokens=l
 )
 
-os.makedirs(f'data_{save[0]}', exist_ok=True)
-output_path = f'data_{save[0]}/vector.{args.lang}.{save[1]}'
+out_dir = args.out_dir or f'data_{save[0]}'
+os.makedirs(out_dir, exist_ok=True)
+output_path = f'{out_dir}/vector.{args.lang}.{save[1]}'
 torch.save(output, output_path)
 print(f"Saved steering vectors to {output_path}")
 print(f"Shape: {steering_vectors.shape}")

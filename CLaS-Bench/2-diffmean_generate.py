@@ -36,6 +36,11 @@ def factory(layer_idx, steering_diff, steering_strength):
     
     return forward_hook
 
+def pick_dtype():
+    """bf16 needs compute capability >= 8.0 (A100, A40); Turing (Quadro RTX 8000) gets fp16."""
+    major, _ = torch.cuda.get_device_capability(0)
+    return "bfloat16" if major >= 8 else "float16"
+
 def get_model_layers(model):
     """Get model layers with compatibility for different model architectures"""
     try:
@@ -249,7 +254,8 @@ def main():
     parser.add_argument("--max_model_len", type=int, default=4096)
     parser.add_argument("--gpu_memory_utilization", type=float, default=0.95)
     parser.add_argument("--quantization", type=str, default=None, help="Optional vLLM quantization (e.g. bitsandbytes for 16GB T4 GPU)")
-    parser.add_argument("--dtype", type=str, default="bfloat16", help="elect the datatybe based on the model")
+    parser.add_argument("--dtype", type=str, default="auto_gpu",
+                       help="bfloat16 / float16, or auto_gpu: bf16 on Ampere+ (A100, A40), fp16 on older GPUs (Quadro RTX 8000)")
     parser.add_argument("--max_tokens", type=int, default=int(os.environ.get("CLAS_BENCH_MAX_TOKENS", 1024)), help="Maximum new tokens to generate (default: 1024)")
     parser.add_argument("--skip_existing", action='store_true', help="Skip experiments that already have results")
 
@@ -269,6 +275,10 @@ def main():
     # Load test questions (assuming they are keyed by 2-letter codes)
     test_questions = get_test_questions(k=70)
     
+    if args.dtype == "auto_gpu":
+        args.dtype = pick_dtype()
+    print(f"dtype={args.dtype}, max_model_len={args.max_model_len}")
+
     # Initialize model
     llm_kwargs = dict(
         model=args.model,
