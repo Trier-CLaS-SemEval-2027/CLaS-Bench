@@ -2,7 +2,6 @@ import os
 import torch
 from transformers import AutoTokenizer
 from datasets import load_dataset
-from tqdm import tqdm
 import random
 import argparse
 
@@ -148,45 +147,46 @@ def process_culturax_language(flores_code, culturax_code, target_tokens, save_di
         # Tokenize up to target
         ids = []
         total_tokens = 0
+        total_bytes = 0
         num_docs = 0
         
         # Use buffer shuffling for streamed dataset
-        dataset_shuffled = dataset.shuffle(seed=seed, buffer_size=10000)
-        
-        with tqdm(
-            total=target_tokens,
-            unit="tok",
-            unit_scale=True,
-            desc=f"Tokenizing {culturax_code}",
-            dynamic_ncols=True,
-            mininterval=0.5,
-        ) as pbar:
-            for example in dataset_shuffled:
-                text = example.get('text', '')
-                
-                if text is None or text.strip() == "":
-                    continue
-                
-                tokens = tokenizer.encode(text, add_special_tokens=False)
-                
-                # Stop if we would exceed target tokens
-                if total_tokens + len(tokens) > target_tokens:
-                    # Add only what we need to reach target
-                    remaining_tokens = target_tokens - total_tokens
-                    ids.extend(tokens[:remaining_tokens])
-                    total_tokens = target_tokens
-                    num_docs += 1
-                    pbar.update(remaining_tokens)
-                    pbar.set_postfix(docs=num_docs)
-                    break
-                
-                ids.extend(tokens)
-                total_tokens += len(tokens)
-                num_docs += 1
-                pbar.update(len(tokens))
-                
-                if num_docs % 50 == 0:
-                    pbar.set_postfix(docs=num_docs)
+        # A large shuffle buffer holds that many full documents in RAM before yielding
+        # the first one, which OOM-kills small machines (e.g. Colab) on CulturaX 'en'.
+        # Set CLAS_BENCH_SHUFFLE_BUFFER=0 to disable shuffling entirely.
+        buffer_size = int(os.environ.get("CLAS_BENCH_SHUFFLE_BUFFER", "1000"))
+        dataset_shuffled = dataset.shuffle(seed=seed, buffer_size=buffer_size) if buffer_size > 0 else dataset
+        print(f"  shuffle buffer: {buffer_size}", flush=True)
+
+        for example in dataset_shuffled:
+            text = example.get('text', '')
+            
+            if text is None or text.strip() == "":
+                continue
+            
+            tokens = tokenizer.encode(text, add_special_tokens=False)
+            
+            # Calculate bytes for these tokens
+            byte_tensor = torch.LongTensor(tokens).numpy().tobytes()
+            size_bytes = len(byte_tensor)
+            
+            # Stop if we would exceed target tokens (approximate: 4 bytes per token for int32)
+            if total_tokens + len(tokens) > target_tokens:
+                # Add only what we need to reach target
+                remaining_tokens = target_tokens - total_tokens
+                ids.extend(tokens[:remaining_tokens])
+                total_tokens = target_tokens
+                total_bytes += remaining_tokens * 4
+                break
+            
+            ids.extend(tokens)
+            total_tokens += len(tokens)
+            total_bytes += size_bytes
+            num_docs += 1
+            
+            # Progress update every 100 documents
+            if num_docs == 1 or num_docs % 100 == 0:
+                print(f"  {flores_code}: {total_tokens:,} tokens (~{total_bytes / 1024 / 1024:.2f} MB) from {num_docs} docs", flush=True)
         
         if total_tokens == 0:
             print(f"✗ {flores_code} ({culturax_code}): No data extracted")
@@ -203,8 +203,7 @@ def process_culturax_language(flores_code, culturax_code, target_tokens, save_di
 
 # Process all languages
 print("\n=== Processing Languages ===\n")
-for idx, flores_code in enumerate(languages, 1):
-    print(f"[{idx}/{len(languages)}] Language: {flores_code}")
+for flores_code in languages:
     if flores_code in glotcc_languages:
         # Use GlotCC for these languages
         continue
