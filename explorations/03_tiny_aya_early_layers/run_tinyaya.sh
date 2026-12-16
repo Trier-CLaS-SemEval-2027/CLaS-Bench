@@ -78,7 +78,7 @@ run_eval() {
         DIR="${OUT_ROOT}/layers/${MODEL_NAME}_layer_${L}_strength_${ALPHA}/strength_${SS}"
         [ -d "$DIR" ] || continue
         echo "=== [Step 3a] FastText forcing evaluation: Layer $L ==="
-        python evaluate_forcing_success.py --input_dir "$DIR" --output_dir "$DIR"
+        python evaluate_forcing_success.py --input_path "$DIR" --output_path "$DIR"
 
         echo "=== [Step 3b] Qwen3-8B relevance judge: Layer $L ==="
         python judge_llm.py --input_dir "$DIR" --output_dir "$DIR" \
