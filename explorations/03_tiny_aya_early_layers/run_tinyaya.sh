@@ -91,15 +91,15 @@ run_eval() {
         --output_dir "$OUT_ROOT"
 }
 
-# Step 4: Pack centroids + forcing/judge/aggregated JSONs + all PNG/PDF graphics (~3 MB archive)
+# Step 4: Pack raw generations + forcing/judge/aggregated JSONs + all PNG/PDF plots (~3 MB archive)
 run_package() {
     cd "$CLAS_DIR"
     BUNDLE="$SCRIPT_DIR/tinyaya_exp03_bundle.tar.gz"
     FILES=()
-    for f in identification/${SAVE_DIR}/vector.* \
-             ${OUT_ROOT}/aggregated_results.json \
+    for f in ${OUT_ROOT}/aggregated_results.json \
              ${OUT_ROOT}/*.png \
              ${OUT_ROOT}/*.pdf \
+             ${OUT_ROOT}/layers/*/strength_*/*_to_*.json \
              ${OUT_ROOT}/layers/*/strength_*/analysis_results.json \
              ${OUT_ROOT}/layers/*/strength_*/judge_analysis.json \
              ${OUT_ROOT}/layers/*/strength_*/*.png \
