@@ -182,7 +182,9 @@ def run_steering_experiment(model, sampling_params, test_questions, source_lang,
         all_results.append({
             "question_idx": i,
             "input": original_prompt,
-            "output": response
+            "output": response,
+            # the official evaluate.py judge reads original_prompt
+            "original_prompt": original_prompt,
         })
         
         if i < 3:  # Print first 3 for verification
