@@ -16,8 +16,11 @@ def factory(layer_idx, steering_diff, steering_strength):
         final_output = output_hidden_states
         
         # Add steering vector difference scaled by strength
-        steering_vector = steering_diff.to(final_output.device).to(final_output.dtype)
-        steering_vector = steering_vector / (steering_vector.norm(p=2) + 1e-8)
+        # Normalise in fp32: in fp16 the 1e-8 eps underflows to 0, so a zero
+        # vector (e.g. src == tgt) gave 0/0 = NaN. Cast to the model dtype after.
+        steering_vector = steering_diff.to(final_output.device, dtype=torch.float32)
+        steering_vector = steering_vector / (steering_vector.norm(p=2) + 1e-6)
+        steering_vector = steering_vector.to(final_output.dtype)
 
         if final_output.dim() == 2:
             # Shape: [batch_size * seq_len, hidden_size]
