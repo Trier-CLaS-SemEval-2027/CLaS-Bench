@@ -41,8 +41,15 @@ run_identify() {
     python 0-load_data.py --model_name "$MODEL" --save_dir "$SAVE_DIR"
 
     echo "=== [Step 1b] Computing DiffMean centroids ==="
+    local total=${#LANGUAGES[@]}
+    local idx=0
     for lang in "${LANGUAGES[@]}"; do
-        [ -f "${SAVE_DIR}/vector.${lang}.${MODEL_TAG}" ] && echo "✓ Skipping $lang (exists)" && continue
+        idx=$((idx + 1))
+        if [ -f "${SAVE_DIR}/vector.${lang}.${MODEL_TAG}" ]; then
+            echo "[$idx/$total] ✓ Skipping $lang (exists)"
+            continue
+        fi
+        echo "[$idx/$total] Computing DiffMean centroid for: $lang"
         python diffmean.py -m "$MODEL" -l "$lang" -s "${MODEL_TAG} ${MODEL_TAG}"
     done
 }

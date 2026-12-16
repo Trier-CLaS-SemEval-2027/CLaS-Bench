@@ -2,6 +2,7 @@ import os
 import torch
 from transformers import AutoTokenizer
 from datasets import load_dataset
+from tqdm import tqdm
 import random
 import argparse
 
@@ -147,41 +148,45 @@ def process_culturax_language(flores_code, culturax_code, target_tokens, save_di
         # Tokenize up to target
         ids = []
         total_tokens = 0
-        total_bytes = 0
         num_docs = 0
         
         # Use buffer shuffling for streamed dataset
         dataset_shuffled = dataset.shuffle(seed=seed, buffer_size=10000)
         
-        for example in dataset_shuffled:
-            text = example.get('text', '')
-            
-            if text is None or text.strip() == "":
-                continue
-            
-            tokens = tokenizer.encode(text, add_special_tokens=False)
-            
-            # Calculate bytes for these tokens
-            byte_tensor = torch.LongTensor(tokens).numpy().tobytes()
-            size_bytes = len(byte_tensor)
-            
-            # Stop if we would exceed target tokens (approximate: 4 bytes per token for int32)
-            if total_tokens + len(tokens) > target_tokens:
-                # Add only what we need to reach target
-                remaining_tokens = target_tokens - total_tokens
-                ids.extend(tokens[:remaining_tokens])
-                total_tokens = target_tokens
-                total_bytes += remaining_tokens * 4
-                break
-            
-            ids.extend(tokens)
-            total_tokens += len(tokens)
-            total_bytes += size_bytes
-            num_docs += 1
-            
-            # Progress update every 100 documents
-            if num_docs % 100 == 0:
-                print(f"  {flores_code}: {total_tokens:,} tokens (~{total_bytes / 1024 / 1024:.2f} MB) from {num_docs} docs")
+        with tqdm(
+            total=target_tokens,
+            unit="tok",
+            unit_scale=True,
+            desc=f"Tokenizing {culturax_code}",
+            dynamic_ncols=True,
+            mininterval=0.5,
+        ) as pbar:
+            for example in dataset_shuffled:
+                text = example.get('text', '')
+                
+                if text is None or text.strip() == "":
+                    continue
+                
+                tokens = tokenizer.encode(text, add_special_tokens=False)
+                
+                # Stop if we would exceed target tokens
+                if total_tokens + len(tokens) > target_tokens:
+                    # Add only what we need to reach target
+                    remaining_tokens = target_tokens - total_tokens
+                    ids.extend(tokens[:remaining_tokens])
+                    total_tokens = target_tokens
+                    num_docs += 1
+                    pbar.update(remaining_tokens)
+                    pbar.set_postfix(docs=num_docs)
+                    break
+                
+                ids.extend(tokens)
+                total_tokens += len(tokens)
+                num_docs += 1
+                pbar.update(len(tokens))
+                
+                if num_docs % 50 == 0:
+                    pbar.set_postfix(docs=num_docs)
         
         if total_tokens == 0:
             print(f"✗ {flores_code} ({culturax_code}): No data extracted")
@@ -198,7 +203,8 @@ def process_culturax_language(flores_code, culturax_code, target_tokens, save_di
 
 # Process all languages
 print("\n=== Processing Languages ===\n")
-for flores_code in languages:
+for idx, flores_code in enumerate(languages, 1):
+    print(f"[{idx}/{len(languages)}] Language: {flores_code}")
     if flores_code in glotcc_languages:
         # Use GlotCC for these languages
         continue

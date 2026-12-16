@@ -1,10 +1,11 @@
 import argparse
+import os
+import time
 from types import MethodType
 
 import torch
 from vllm import LLM, SamplingParams
 from transformers import AutoTokenizer
-import os
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-m", "--model", type=str, default="meta-llama/Llama-3.1-8B-Instruct")
@@ -100,13 +101,14 @@ l = len(token_ids)
 l = min(l, 99999744) // max_length * max_length
 input_ids = token_ids[:l].reshape(-1, max_length)
 
-print(f"Processing {input_ids.size(0)} sequences of length {max_length}...")
+print(f"[{args.lang}] Processing {input_ids.size(0)} sequences of length {max_length} ({l:,} tokens)...")
+t0 = time.time()
 sampling_params = SamplingParams(max_tokens=1, temperature=0)
 
-# Generate with prompt_token_ids (matching second script)
-output = model.generate(prompt_token_ids=input_ids.tolist(), sampling_params=sampling_params)
+# Generate with prompt_token_ids (vLLM displays a tqdm progress bar over sequences)
+output = model.generate(prompt_token_ids=input_ids.tolist(), sampling_params=sampling_params, use_tqdm=True)
 
-print("Computing steering vectors...")
+print(f"[{args.lang}] Computing steering vectors...")
 
 # Compute average steering vector for each layer
 steering_vectors = activation_sums / token_counts.unsqueeze(1).float()
@@ -120,5 +122,5 @@ output = dict(
 os.makedirs(f'data_{save[0]}', exist_ok=True)
 output_path = f'data_{save[0]}/vector.{args.lang}.{save[1]}'
 torch.save(output, output_path)
-print(f"Saved steering vectors to {output_path}")
-print(f"Shape: {steering_vectors.shape}")
+elapsed = time.time() - t0
+print(f"✓ [{args.lang}] Saved steering vectors to {output_path} (shape={tuple(steering_vectors.shape)}, {elapsed:.1f}s)")
