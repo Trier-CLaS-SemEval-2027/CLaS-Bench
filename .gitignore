@@ -19,5 +19,7 @@ CLaS-Bench/identification/**/culturax_*.pt
 generation/
 *.pdf
 **/heatmap_activation_success.png
+explorations/05_dynamic_steering/results/*/*/*.json
+explorations/05_dynamic_steering/runs_full_*/
 
 

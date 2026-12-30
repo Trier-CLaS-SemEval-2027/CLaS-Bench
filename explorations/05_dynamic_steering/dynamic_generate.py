@@ -25,6 +25,31 @@ CLAS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../CLaS-B
 if CLAS_DIR not in sys.path:
     sys.path.insert(0, CLAS_DIR)
 
+# Official CLaS SemEval-2027 language splits: T1 = 90 high->high pairs, T2 = 100 high->low pairs
+HIGH_LANGS = ["ar", "de", "en", "es", "fr", "hi", "ja", "ko", "ru", "zh"]
+LOW_LANGS = ["cs", "el", "fa", "mt", "no", "sw", "th", "tr", "uk", "vi"]
+
+
+def track_for_pair(src: str, tgt: str) -> str | None:
+    if src in HIGH_LANGS and tgt in HIGH_LANGS and src != tgt:
+        return "t1"
+    if src in HIGH_LANGS and tgt in LOW_LANGS:
+        return "t2"
+    return None
+
+
+def load_questions_from_dir(questions_dir: str, languages: list[str], k: int) -> dict[str, list[str]]:
+    """Load official validation questions (<questions_dir>/<lang>.txt), taking first k or all."""
+    out = {}
+    for lang in languages:
+        qpath = os.path.join(questions_dir, f"{lang}.txt")
+        if not os.path.exists(qpath):
+            raise FileNotFoundError(f"Question file not found for '{lang}': {qpath}")
+        with open(qpath, "r", encoding="utf-8") as f:
+            lines = [line.strip() for line in f if line.strip()]
+        out[lang] = lines[:k] if k and k < len(lines) else lines
+    return out
+
 
 def pick_dtype(dtype_arg: str) -> str:
     if dtype_arg != "auto_gpu":
@@ -264,15 +289,31 @@ def parse_pairs(args) -> list[tuple[str, str]]:
         for p in args.pairs:
             src, tgt = p.split("_to_")
             pairs.append((src, tgt))
-        return pairs
-    if args.languages:
-        return [
+    elif args.track:
+        t1 = [(s, g) for s in HIGH_LANGS for g in HIGH_LANGS if s != g]
+        t2 = [(s, g) for s in HIGH_LANGS for g in LOW_LANGS]
+        if args.track == "t1":
+            pairs = t1
+        elif args.track == "t2":
+            pairs = t2
+        else:
+            pairs = t1 + t2
+    elif args.languages:
+        pairs = [
             (s, t)
             for s in args.languages
             for t in args.languages
             if args.include_self or s != t
         ]
-    raise ValueError("Provide either --pairs (e.g. zh_to_mt hi_to_ru) or --languages (e.g. en es mt).")
+    else:
+        raise ValueError("Provide --track {t1,t2,all}, --pairs (e.g. zh_to_mt hi_to_ru), or --languages.")
+
+    if args.shard:
+        idx_s, total_s = args.shard.split("/")
+        shard_idx, shard_total = int(idx_s), int(total_s)
+        assert 0 <= shard_idx < shard_total, f"Invalid --shard {args.shard}"
+        pairs = pairs[shard_idx::shard_total]
+    return pairs
 
 
 def main():
@@ -280,9 +321,15 @@ def main():
     p.add_argument("-m", "--model", type=str, default="CohereLabs/tiny-aya-global")
     p.add_argument("--steering_dir", type=str, required=True, help="Folder with vector.<lang>.<tag>")
     p.add_argument("--output", type=str, required=True, help="Output directory for <src>_to_<tgt>.json")
+    p.add_argument("--track", choices=["t1", "t2", "all"], default=None,
+                   help="Official SemEval-2027 pair set: t1 (90), t2 (100), or all (190)")
     p.add_argument("--pairs", nargs="+", default=None, help="Explicit pairs, e.g. zh_to_mt hi_to_ru en_to_de")
     p.add_argument("--languages", nargs="+", default=None, help="All cross-pairs among these languages")
     p.add_argument("--include_self", action="store_true", help="Include src==tgt when using --languages")
+    p.add_argument("--shard", type=str, default=None,
+                   help="Split pairs across multiple GPUs, e.g. 0/4, 1/4, 2/4, 3/4")
+    p.add_argument("--questions_dir", type=str, default=None,
+                   help="Optional folder with official <lang>.txt validation files (else uses CLaS-Bench utils)")
     p.add_argument("--mode", choices=["fixed", "gap", "shutoff"], default="shutoff")
     p.add_argument("--layers", nargs="+", type=int, required=True, help="Layer indices, e.g. 6 or 2 6 10 17")
     p.add_argument("--alpha", type=float, default=10.0, help="Fixed push magnitude (mode=fixed only)")
@@ -294,6 +341,7 @@ def main():
     p.add_argument("--max_tokens", type=int, default=1024)
     p.add_argument("--max_model_len", type=int, default=4096)
     p.add_argument("--gpu_memory_utilization", type=float, default=0.85)
+    p.add_argument("--tensor_parallel_size", type=int, default=1)
     p.add_argument("--dtype", type=str, default="auto_gpu")
     p.add_argument("--skip_existing", action="store_true")
     args = p.parse_args()
@@ -302,23 +350,29 @@ def main():
     os.environ["CLAS_BENCH_K"] = str(args.k)
 
     pairs = parse_pairs(args)
+    if not pairs:
+        print("No pairs assigned to this shard. Exiting.")
+        return
     needed_langs = sorted({l for pair in pairs for l in pair})
     os.makedirs(args.output, exist_ok=True)
 
-    print(f"Loading {len(needed_langs)} centroids from {args.steering_dir}...")
+    print(f"Running {len(pairs)} pairs (shard={args.shard or 'all'}) | loading {len(needed_langs)} centroids from {args.steering_dir}...")
     vectors = load_steering_vectors(args.steering_dir, needed_langs)
 
-    from utils.utils import get_test_questions
-    test_questions = get_test_questions(k=args.k)
+    if args.questions_dir:
+        test_questions = load_questions_from_dir(args.questions_dir, sorted({s for s, _ in pairs}), k=args.k)
+    else:
+        from utils.utils import get_test_questions
+        test_questions = get_test_questions(k=args.k)
 
     from vllm import LLM, SamplingParams
     dtype = pick_dtype(args.dtype)
     is_combined_residual = "aya" in args.model.lower()
-    print(f"Loading {args.model} (dtype={dtype}, combined_residual={is_combined_residual})...")
+    print(f"Loading {args.model} (dtype={dtype}, tp={args.tensor_parallel_size}, combined_residual={is_combined_residual})...")
 
     llm = LLM(
         model=args.model,
-        tensor_parallel_size=max(1, torch.cuda.device_count()),
+        tensor_parallel_size=args.tensor_parallel_size,
         max_model_len=args.max_model_len,
         gpu_memory_utilization=args.gpu_memory_utilization,
         trust_remote_code=True,
@@ -385,6 +439,7 @@ def main():
             "target_language": tgt,
             "model": args.model,
             "method": method_str,
+            "track": track_for_pair(src, tgt),
             "steering_config": {
                 "mode": args.mode,
                 "layers": args.layers,
@@ -398,8 +453,12 @@ def main():
             "steering_stats": stats,
             "results": results,
         }
-        with open(out_file, "w", encoding="utf-8") as f:
+        tmp_file = f"{out_file}.tmp.{os.getpid()}"
+        with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_file, out_file)
 
         stat_line = " | ".join(
             f"{k}: push={v['mean_push']:.2f} ({v['mean_push_over_gap']:.2f}x gap), off={100*v['shutoff_rate']:.0f}%"

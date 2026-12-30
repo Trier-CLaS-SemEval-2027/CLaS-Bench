@@ -71,19 +71,37 @@ Two issues remain in Multi-Layer Self-Shutoff: 14 of 70 `zh->mt` answers still d
 
 </details>
 
-## Files and next steps
+## Files and running on all 190 pairs
 
 ```text
 explorations/05_dynamic_steering/
 ├── EXPLANATION.md              # Full derivation, symbol definitions, and worked example
-├── dynamic_generate.py         # Standalone vLLM generator (fixed / gap / shutoff, tiny-aya & Llama-3.1 safe)
+├── dynamic_generate.py         # Standalone vLLM generator (--track t1|t2|all, --shard i/N, tiny-aya & Llama-3.1 safe)
+├── run_full_tinyaya.sh         # Multi-GPU cluster launcher for all 190 pairs (L2,6,10,17 and L2,6,10)
+├── compare_vs_baseline.py      # Compares 190-pair evaluate.py scores against full_run_T1andT2 (read-only)
 ├── run_dynamic.ipynb           # Colab runner (set MODEL_KEY="tinyaya" or "llama", Cells 1 to 8)
 ├── figures/                    # README charts (method_overview, results_summary, results_per_pair)
 │                               # and EXPLANATION diagrams (geometry_projection, ratio_sweet_spot, self_shutoff_intuition, multilayer_taper)
-└── results/tinyaya/            # Official CSV summaries, scores_official/, and raw JSON outputs (row0..row3)
+└── results/tinyaya/            # Official 15-pair CSV summaries and scores_official/ (row0..row3)
 ```
 
-Next steps before the SemEval-2027 evaluation window (Jan 10 to 31):
-1. Test `L2, 6, 10` (without Layer 17) or lower `tau` (`1.1` to `1.2`) to check whether we keep `0.91+` on Maltese while reducing Thai broken bytes and `hi->ru` Ukrainian leaks.
-2. Run `run_dynamic.ipynb` with `MODEL_KEY = "llama"` to test `meta-llama/Llama-3.1-8B-Instruct`.
-3. Plug `apply_dynamic_steering` from [`dynamic_generate.py`](./dynamic_generate.py) into `full_run_T1andT2/pipeline/generate.py` for the full 190-pair T1 and T2 run in `bf16` on `ipe-monster`.
+Everything stays self-contained inside this folder without modifying `CLaS-Bench/` or `full_run_T1andT2/`.
+
+To run the full 190-pair `tiny-aya-global` comparison (T1: 90 pairs + T2: 100 pairs) on a multi-GPU cluster, [`run_full_tinyaya.sh`](./run_full_tinyaya.sh) shards all 190 pairs across the listed GPUs for two configs:
+1. `shutoff_L2-6-10-17_t1.6_g0.5_c2`: Multi-Layer Self-Shutoff at `L2, 6, 10, 17` (`tau = 1.6`, `gamma = 0.5`, `cap = 2.0`).
+2. `shutoff_L2-6-10_t1.6_g0.5_c2`: same settings without Layer 17, to test whether dropping L17 reduces Thai broken bytes and `hi->ru` Ukrainian leaks across all 190 pairs.
+
+```bash
+cd explorations/05_dynamic_steering
+
+# 1. Quick smoke test (6 pairs, 2 questions each, ~1 min on 1 GPU)
+DRY_RUN=1 GPUS="0" bash run_full_tinyaya.sh
+
+# 2. Full 190-pair T1 + T2 run across multiple GPUs + official Qwen3-8B judging + baseline comparison
+GPUS="0 1 2 3" \
+  QUESTIONS_DIR=/path/to/data/validation \
+  EVAL_SCRIPT=/path/to/CLaS-SemEval-2027/evaluate.py \
+  bash run_full_tinyaya.sh
+```
+
+To plug the hook into another runner directly, import `apply_dynamic_steering`, `restore_original_forwards`, and `summarize_stats` from [`dynamic_generate.py`](./dynamic_generate.py). After `tiny-aya-global` finishes, the next step is validating `meta-llama/Llama-3.1-8B-Instruct` via `MODEL_KEY = "llama"` in [`run_dynamic.ipynb`](./run_dynamic.ipynb).
