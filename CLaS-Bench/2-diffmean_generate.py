@@ -16,8 +16,11 @@ def factory(layer_idx, steering_diff, steering_strength):
         final_output = output_hidden_states
         
         # Add steering vector difference scaled by strength
-        steering_vector = steering_diff.to(final_output.device).to(final_output.dtype)
-        steering_vector = steering_vector / (steering_vector.norm(p=2) + 1e-8)
+        # Normalise in fp32: in fp16 the 1e-8 eps underflows to 0, so a zero
+        # vector (e.g. src == tgt) gave 0/0 = NaN. Cast to the model dtype after.
+        steering_vector = steering_diff.to(final_output.device, dtype=torch.float32)
+        steering_vector = steering_vector / (steering_vector.norm(p=2) + 1e-6)
+        steering_vector = steering_vector.to(final_output.dtype)
 
         if final_output.dim() == 2:
             # Shape: [batch_size * seq_len, hidden_size]
@@ -32,6 +35,11 @@ def factory(layer_idx, steering_diff, steering_strength):
         return output_hidden_states, output_residual
     
     return forward_hook
+
+def pick_dtype():
+    """bf16 needs compute capability >= 8.0 (A100, A40); Turing (Quadro RTX 8000) gets fp16."""
+    major, _ = torch.cuda.get_device_capability(0)
+    return "bfloat16" if major >= 8 else "float16"
 
 def get_model_layers(model):
     """Get model layers with compatibility for different model architectures"""
@@ -179,7 +187,9 @@ def run_steering_experiment(model, sampling_params, test_questions, source_lang,
         all_results.append({
             "question_idx": i,
             "input": original_prompt,
-            "output": response
+            "output": response,
+            # the official evaluate.py judge reads original_prompt
+            "original_prompt": original_prompt,
         })
         
         if i < 3:  # Print first 3 for verification
@@ -244,7 +254,8 @@ def main():
     parser.add_argument("--max_model_len", type=int, default=4096)
     parser.add_argument("--gpu_memory_utilization", type=float, default=0.95)
     parser.add_argument("--quantization", type=str, default=None, help="Optional vLLM quantization (e.g. bitsandbytes for 16GB T4 GPU)")
-    parser.add_argument("--dtype", type=str, default="bfloat16", help="elect the datatybe based on the model")
+    parser.add_argument("--dtype", type=str, default="auto_gpu",
+                       help="bfloat16 / float16, or auto_gpu: bf16 on Ampere+ (A100, A40), fp16 on older GPUs (Quadro RTX 8000)")
     parser.add_argument("--max_tokens", type=int, default=int(os.environ.get("CLAS_BENCH_MAX_TOKENS", 1024)), help="Maximum new tokens to generate (default: 1024)")
     parser.add_argument("--skip_existing", action='store_true', help="Skip experiments that already have results")
 
@@ -264,6 +275,10 @@ def main():
     # Load test questions (assuming they are keyed by 2-letter codes)
     test_questions = get_test_questions(k=70)
     
+    if args.dtype == "auto_gpu":
+        args.dtype = pick_dtype()
+    print(f"dtype={args.dtype}, max_model_len={args.max_model_len}")
+
     # Initialize model
     llm_kwargs = dict(
         model=args.model,

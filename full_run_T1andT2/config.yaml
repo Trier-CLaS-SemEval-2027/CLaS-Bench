@@ -1,0 +1,82 @@
+# T1/T2 DiffMean run for CLaS SemEval-2027 (Group 15).
+# One file for every setting. Pick a profile with --profile (dry | full).
+# Paths are relative to this file's folder (~/clasbench/t1t2_full).
+
+paths:
+  clas_bench: CLaS-Bench/CLaS-Bench          # students' code (branch t1t2-fixes)
+  official: CLaS-SemEval-2027                # organisers' repo (pairs, evaluate.py)
+  questions: data/validation                 # official download_data.py --skip-train
+  runs: runs
+
+tasks: [t1, t2]          # pairs come from the official clas.languages.pairs()
+expected_pairs: {t1: 90, t2: 100}
+
+models:
+  llama:
+    hf_id: meta-llama/Llama-3.1-8B-Instruct
+    vector_tag: llama
+    steering_dir: CLaS-Bench/CLaS-Bench/identification/data_llama   # all 20 centroids exist
+    layer: 20
+    alpha: 5.0           # best before: LSS 0.938
+  tinyaya:
+    hf_id: CohereLabs/tiny-aya-global
+    vector_tag: tinyaya
+    steering_dir: CLaS-Bench/CLaS-Bench/identification/data_tinyaya # computed by identify.py
+    layer: 4             # no Run-2 best layer in the repo; layer 4 as agreed
+    num_layers: 36
+    alpha: 10.0
+
+generation:
+  max_model_len: 4096
+  gpu_memory_utilization: 0.85
+  temperature: 0.0
+  seed: 0
+  max_tokens: 1024
+  n_questions: 70        # 35 = students' stratified sample (seed 42); 70 = all validation questions
+  batch_size: 70         # questions per vLLM call; partial.jsonl is fsynced after each call
+
+identify:
+  languages: [ar, de, en, es, fr, ja, zh, ru, hi, ko, cs, el, fa, vi, uk, mt, "no", sw, th, tr]
+  max_tokens_data: 10000000   # CulturaX tokens per language (students' default)
+  max_model_len: 4096
+  out_dir: null               # null = the model's steering_dir
+
+score:
+  judge_model: Qwen/Qwen3-8B
+  max_model_len: 8192
+  gpu_memory_utilization: 0.85
+  pairs_per_batch: 10         # pairs judged in one vLLM call
+  require_bf16: true          # judge only on Ampere GPUs (organisers use bf16 on A100/H100)
+  only_pairs: null            # list of "model/task/src_to_tgt" to score; null = all
+  idle_wait_s: 600            # score worker waits this long for new generations
+  backlog_pairs: null         # bf16 GPUs leave generation for scoring once this many pairs wait
+
+gpus:
+  free_mem_mb: 1000           # a GPU counts as free below this and with no compute processes
+
+active_models: null     # null = all models; a profile can restrict this
+
+profiles:
+  # Approved 2026-12-16: tiny-aya only, every layer 0..35 as its own job (190 pairs x 36 layers).
+  full:
+    active_models: [tinyaya]
+    models: {tinyaya: {layers: all}}
+    score: {backlog_pairs: 300, idle_wait_s: 60}
+  dry:
+    generation: {n_questions: 2, max_tokens: 64, batch_size: 1}
+    identify: {max_tokens_data: 200000, out_dir: "runs/dry/identify/data_{tag}"}
+    score:
+      only_pairs:
+        - llama/t1/en_to_de
+        - llama/t1/ja_to_ar
+        - llama/t1/zh_to_es
+        - llama/t2/en_to_mt
+        - llama/t2/hi_to_sw
+        - llama/t2/ko_to_th
+        - tinyaya/t1/en_to_de
+        - tinyaya/t1/ja_to_ar
+        - tinyaya/t1/zh_to_es
+        - tinyaya/t2/en_to_mt
+        - tinyaya/t2/hi_to_sw
+        - tinyaya/t2/ko_to_th
+      idle_wait_s: 120
