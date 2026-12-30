@@ -6,9 +6,11 @@ Closed-loop, distance-scaled activation steering on `CohereLabs/tiny-aya-global`
 
 Standard DiffMean adds a fixed `+10` push at one layer and ignores both the distance $g_l = \|c_{\text{tgt}, l} - c_{\text{src}, l}\|_2$ between language centroids and where each token already sits. Across Christoph's 6,840 runs in [`full_run_T1andT2`](../../full_run_T1andT2/README.md), performance peaks when the push is `1.5` to `2.0` times $g_l$, drops when weaker (Maltese drifts into Italian), and degrades above `2.5` (overshoot and repetition).
 
-Our hook checks each token's coordinate $h_l \cdot u_l$ across four layers ($l \in \{2, 6, 10, 17\}$) and adds only the missing push up to $\text{stop}_l = c_{\text{src}, l} \cdot u_l + \tau g_l$, clipped between `0` and $\kappa g_l$ ($\tau = 1.6$, $\kappa = 2.0$, step size $\gamma = 0.5$):
+Our hook checks each token's coordinate $h_l \cdot u_l$ across four layers ($l \in \{2, 6, 10, 17\}$) and adds only the missing push up to the stop line, clipped between `0` and $\kappa g_l$ ($\tau = 1.6$, $\kappa = 2.0$, step size $\gamma = 0.5$):
 
-$$h_l \leftarrow h_l + \gamma\, \operatorname{clip}\!\bigl(\text{stop}_l - h_l \cdot u_l,\; 0,\; \kappa\, g_l\bigr)\, u_l$$
+$$
+\mathrm{stop}_l = c_{\mathrm{src}, l} \cdot u_l + \tau g_l, \qquad h_l \leftarrow h_l + \gamma \, \mathrm{clip}\bigl(\mathrm{stop}_l - h_l \cdot u_l,\; 0,\; \kappa g_l\bigr)\, u_l
+$$
 
 ![Why self-shutoff unlocks multi-layer steering](figures/method_overview.png)
 
