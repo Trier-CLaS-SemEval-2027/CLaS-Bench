@@ -3,7 +3,7 @@ import glob, json, os, re
 import numpy as np, matplotlib.pyplot as plt
 
 tag = os.environ.get('RUN_TAG', '')
-EXP = os.environ.get('EXP_DIR', '/content/CLaS-Bench/explorations/04_quality_steering')  # local: EXP_DIR=results_local/04_quality_steering
+EXP = os.environ.get('EXP_DIR', '/content/CLaS-Bench/explorations/04_tiny_aya_layer_alpha_sweep')  # local: EXP_DIR=results_local/04_quality_steering
 G = f'{EXP}/generation' + (f'_{tag}' if tag else '')
 runs = {}  # (beta, layer) -> {'forcing': analysis_results.json, 'judge': judge_analysis.json or None}
 for p in glob.glob(f'{G}/beta_*/layers/*_layer_*_strength_*/strength_*/analysis_results.json'):
